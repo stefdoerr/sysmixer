@@ -1,0 +1,113 @@
+# MOD units, on each pushed tag (v*), for the release `make release` creates (each job waits for it):
+#   - units: the bundles for the MOD Duo, Duo X and Dwarf, built by mod-plugin-builder from mod-build/$PLUGIN.mk (the
+#     prebuilt cbix/mod-plugin-builder images, so no 30-60 min toolchain build) and attached to the release.
+#   - cloud: the same recipe built on the MOD Cloud Builder (mod-build/cloud_build.py), whose install page goes into the
+#     release notes. A shared server keeps each build, so it runs for tags only.
+# The recipe clones the tag from GitHub; its _VERSION is set to the tag here, so a run by hand (Actions > mod-release > Run
+# workflow, with a tag) redoes any existing release with this workflow's scripts; with a commit or branch, it only builds.
+# The same file serves every plugin made from the template: only PLUGIN below differs.
+name: mod-release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release tag (for example v0.3.0), or a commit or branch to only build'
+        required: true
+      cloud:
+        description: 'Also build on the MOD Cloud Builder and put the install link in the release notes'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # attach to and edit the release
+
+env:
+  PLUGIN: sysmixer   # the bundle <PLUGIN>.lv2 and its recipe mod-build/<PLUGIN>.mk
+  TAG: ${{ inputs.tag || github.ref_name }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  units:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # platform: mod-plugin-builder's, also the image tag. cbix publishes these three only (not the -new ones the
+          # MOD Cloud Builder uses); their older system libraries load on current MOD OS too. Duo/Duo X: GCC 4.9.
+          - { unit: duo,   arch: armhf,   platform: modduo }
+          - { unit: duox,  arch: aarch64, platform: modduox }
+          - { unit: dwarf, arch: aarch64, platform: moddwarf }
+    steps:
+      - uses: actions/checkout@v4
+
+      # The bundle's .ttl comes from DPF's generator, which loads the plugin: in a cross build both are ARM. qemu runs them,
+      # with the unit's libraries from the build's target dir (QEMU_LD_PREFIX below), as DPF's own MOD rules do.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm,arm64
+
+      - name: Build for the ${{ matrix.unit }}
+        run: |
+          mkdir -p pkg out && chmod 777 out          # an image may run as a user that must write to /out
+          sed "s/^\([A-Z0-9_]*_VERSION\) = .*/\1 = $TAG/" "mod-build/$PLUGIN.mk" > "pkg/$PLUGIN.mk"
+          docker run --rm -e PLUGIN -v "$PWD/pkg:/pkg:ro" -v "$PWD/out:/out" "cbix/mod-plugin-builder:${{ matrix.platform }}" bash -euxc '
+              # ./build pings a unit, which is not needed to build
+              SUDO=$(test "$(id -u)" = 0 || echo sudo)
+              printf "#!/bin/bash\nexit 0\n" | $SUDO tee /usr/bin/ping >/dev/null
+              $SUDO chmod +x /usr/bin/ping
+              cd "$HOME/mod-plugin-builder"
+              mkdir -p "plugins/package/$PLUGIN" && cp "/pkg/$PLUGIN.mk" "plugins/package/$PLUGIN/"
+              export QEMU_LD_PREFIX="$HOME/mod-workdir/${{ matrix.platform }}/target"
+              ./build ${{ matrix.platform }} "$PLUGIN"
+              cp -r "$HOME/mod-workdir/${{ matrix.platform }}/target/usr/lib/lv2/$PLUGIN.lv2" /out/
+            '
+
+      - name: Check and package the bundle
+        run: |
+          b="out/$PLUGIN.lv2"
+          for f in manifest.ttl "$PLUGIN.ttl" modgui.ttl "$PLUGIN.so"; do test -s "$b/$f"; done   # the generator ran
+          file "$b/$PLUGIN.so" | tee /dev/stderr | grep -q ARM
+          tar -czf "$PLUGIN-$TAG-${{ matrix.unit }}-${{ matrix.arch }}.tar.gz" -C out "$PLUGIN.lv2"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PLUGIN }}-${{ matrix.unit }}
+          path: ${{ env.PLUGIN }}-*.tar.gz
+
+      # A tag push waits for the release `make release` creates; a run by hand with a commit or branch has none: the
+      # bundles are the run's artifacts only.
+      - name: Attach to the release
+        run: |
+          for i in $(seq 60); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            if [ "$GITHUB_EVENT_NAME" != push ]; then echo "no release $TAG: the bundle is this run's artifact"; exit 0; fi
+            sleep 10
+          done
+          gh release upload "$TAG" "$PLUGIN-$TAG-${{ matrix.unit }}-${{ matrix.arch }}.tar.gz" --clobber
+
+  cloud:
+    if: github.event_name == 'push' || inputs.cloud
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build on the MOD Cloud Builder
+        run: |
+          pip install "python-socketio[client]"
+          sed -i "s/^\([A-Z0-9_]*_VERSION\) = .*/\1 = $TAG/" "mod-build/$PLUGIN.mk"
+          python3 mod-build/cloud_build.py --recipe "mod-build/$PLUGIN.mk" > link.txt
+          cat link.txt
+
+      - name: Put the install link in the release notes
+        run: |
+          for i in $(seq 60); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 10; done
+          gh release view "$TAG" --json body -q .body > notes.md
+          sed -i '/^### Install on a MOD unit/,$d' notes.md   # a run by hand replaces the earlier link
+          printf '\n### Install on a MOD unit\n\nConnect your MOD Duo, Duo X or Dwarf to the computer over USB and open **%s** in Chrome or Edge (allow access to devices on your local network). The page installs the build for your unit.\n' "$(cat link.txt)" >> notes.md
+          gh release edit "$TAG" --notes-file notes.md

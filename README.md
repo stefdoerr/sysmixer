@@ -48,7 +48,8 @@ blocks at 48 kHz, every input fed with noise, median per block.
 ## Install
 
 **MOD Dwarf, Duo and Duo X: install from the browser.** Connect the unit to your computer
-over USB and open **[builder.mod.audio/install/a0gcpg89](http://builder.mod.audio/install/a0gcpg89)** (v0.1.2). The page installs
+over USB and open the **Install on a MOD unit** link in the notes of the
+**[latest release](https://github.com/stefdoerr/sysmixer/releases/latest)**. The page installs
 the build for your unit. Chrome and Edge ask to access devices on your local network: allow it.
 
 Grab the latest bundle for your device from the
@@ -56,7 +57,9 @@ Grab the latest bundle for your device from the
 Replace `X.Y.Z` below with the version you downloaded. The plugin appears
 under brand **Stefan** as **System Mixer**.
 
-### MOD Dwarf
+### MOD Dwarf, Duo and Duo X
+
+Take `dwarf-aarch64`, `duox-aarch64` or `duo-armhf` for your unit:
 
 ```bash
 tar xf sysmixer-vX.Y.Z-dwarf-aarch64.tar.gz
